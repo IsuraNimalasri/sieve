@@ -1,0 +1,16 @@
+meta {
+  name: WhoAmI - Missing Credentials (401)
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{base_url}}/v1/whoami
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 401
+  res.body.detail: eq Missing authentication credentials
+}

@@ -6,5 +6,5 @@ RUN cargo build --release
 FROM debian:bookworm-slim
 WORKDIR /app
 COPY --from=builder /app/target/release/gateway /app/gateway
-EXPOSE 8080
+EXPOSE 3080
 CMD ["/app/gateway"]

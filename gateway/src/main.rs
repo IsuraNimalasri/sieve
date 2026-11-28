@@ -1,17 +1,27 @@
-use mini_redis::{client, Result};
+
+use gateway::{config::GatewayConfig, create_router, logs::init_logging, state::AppState};
+use std::sync::Arc;
+use tokio::net::TcpListener;
 
 #[tokio::main]
-async fn main() -> Result<()> {
-    // Open a connection to the mini-redis address.
-    let mut client = client::connect("127.0.0.1:6379").await?;
+async fn main() {
+    init_logging();
 
-    // Set the key "hello" with value "world"
-    client.set("hello", "world".into()).await?;
+    let config = GatewayConfig::from_file("gateway.yml").unwrap_or_else(|err| {
+        tracing::warn!(error = %err, "Failed to read gateway.yml, using default config");
+        GatewayConfig::default()
+    });
 
-    // Get key "hello"
-    let result = client.get("hello").await?;
+    let addr = format!("{}:{}", config.server.host, config.server.port);
+    let state = Arc::new(AppState::new());
+    let app = create_router(state);
 
-    println!("got value from the server; result={:?}", result);
+    let listener = TcpListener::bind(&addr)
+        .await
+        .unwrap_or_else(|e| panic!("failed to bind {addr}: {e}"));
 
-    Ok(())
+    tracing::info!(address = %addr, "SIEVE Layer 0 gateway listening");
+    axum::serve(listener, app)
+        .await
+        .expect("server error");
 }

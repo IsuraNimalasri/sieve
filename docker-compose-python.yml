@@ -1,0 +1,42 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: sieve_gateway
+      POSTGRES_USER: sieve
+      POSTGRES_PASSWORD: sieve_dev_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - sieve_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sieve -d sieve_gateway"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  gateway_python:
+    build:
+      context: ./gateway_python
+      dockerfile: Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8030:8030"
+    environment:
+      GATEWAY_HOST: "0.0.0.0"
+      GATEWAY_PORT: "8030"
+      GATEWAY_LOG_LEVEL: "INFO"
+      GATEWAY_DATABASE_URL: "postgresql+asyncpg://sieve:sieve_dev_password@postgres:5432/sieve_gateway"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8030/health')"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    restart: unless-stopped
+
+volumes:
+  sieve_pgdata:

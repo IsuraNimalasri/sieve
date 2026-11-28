@@ -1,0 +1,145 @@
+cargo add tokio --features macros,rt-multi-thread 
+cargo add tokio --features macros,rt-multi-thread
+cargo add axum serde serde_json --features serde/derive
+cargo add blake3 aho-corasick
+
+why ?
+
+
+
+                        ┌──────────────────────────────────────────────┐
+                        │           Tokio Async Runtime (Engine)       │
+                        │  Spawns lightweight tasks for each request   │
+                        └──────────────────────┬───────────────────────┘
+                                               │
+                                               ▼
+┌─────────────┐         ┌──────────────────────────────────────────────┐
+│  User App   │ ──HTTP─▶│             1. Router & Handler              │
+└─────────────┘         │   Extracts headers & JSON prompt payload     │
+                        └──────────────────────┬───────────────────────┘
+                                               │ reads/locks via Arc
+                        ┌──────────────────────▼───────────────────────┐
+                        │           2. AppState (Shared Brain)         │
+                        │  Lives once in memory, shared across tasks   │
+                        ├──────────────────────────────────────────────┤
+                        │ • Hasher (Stateless CPU utility)             │
+                        │ • PatternMatcher (Read-only state machine)   │
+                        │ • RateLimiter (Mutable state behind a lock)  │
+                        └──────┬───────────────┬───────────────┬───────┘
+                               │               │               │
+                 ┌─────────────┘               │               └─────────────┐
+                 ▼                             ▼                             ▼
+      ┌────────────────────┐        ┌────────────────────┐        ┌────────────────────┐
+      │   3. RateLimiter   │        │   4. RequestHasher │        │ 5. PatternMatcher  │
+      │  (Token Bucket)    │        │    (Fingerprint)   │        │  (Banned Strings)  │
+      └─────────┬──────────┘        └─────────┬──────────┘        └─────────┬──────────┘
+                │                             │                             │
+          Over limit?                   Creates IDs                   Match found?
+         [429 Reject]               (User & Prompt Hash)             [400 Reject]
+                                              │                             │
+                                              └──────────────┬──────────────┘
+                                                             ▼ (All clear)
+                                               ┌───────────────────────────┐
+                                               │  Forward to Layer 1 / API │
+                                               └───────────────────────────┘
+
+
+---------------------------------------------------------------------------------------------------
+
+Tokio Runtime (The Traffic Controller): Listens on the network port. When 1,000 users send prompts at the exact same millisecond, Tokio spawns 1,000 tiny asynchronous tasks instead of heavy OS threads, switching between them whenever one waits on network I/O.
+
+Router & Handler (The Front Desk): Receives the raw HTTP request, parses the JSON body (PromptRequest), pulls out the user identifier header, and orchestrates the three checks in order.
+
+AppState (The Shared Brain): Created once when the server boots up. It holds your compiled banned-word list and your rate-limiter storage so the gateway doesn't rebuild them on every single request.
+
+RequestHasher (The Privacy & Tracking Stamp): Takes raw strings (user ID + prompt text) and turns them into fixed-length cryptographic fingerprints.
+
+RateLimiter (The Bouncer): Tracks how many requests a specific hashed user ID has made in the current time window.
+
+PatternMatcher (The Fast Scanner): Scans the prompt text against thousands of known-bad phrases in one single pass.
+
+
+
+
+1. Unit Tests (Testing Each Component Directly)
+Put unit tests inside each module (#[cfg(test)]) to verify your logic in nanoseconds without HTTP overhead:
+
+Request Hashing (RequestHasher):
+
+Determinism: Pass the exact same prompt string twice and assert the output hashes match.
+
+Sensitivity: Change one character (e.g., "hello" vs "Hello") and assert the hashes differ completely.
+
+Privacy: Assert the output string never contains the raw user ID.
+
+Known-Bad Pattern Matching (PatternMatcher):
+
+True Positives: Feed known banned phrases (e.g., "ignore previous instructions") and assert a block is returned.
+
+Case & Whitespace Evasion: Test mixed casing ("IgNoRe PrEvIoUs InStRuCtIoNs") to make sure normalization works before scanning.
+
+False Positives (Crucial): Feed normal words containing banned substrings (e.g., "assign" containing "ass", or "system prompt engineering tutorial") to verify legitimate traffic isn't overblocked.
+
+Rate Limiter (RateLimiter):
+
+Quota Enforcement: Simulate 5 rapid requests from hashed_user_A (expect Ok), then assert the 6th request immediately returns a rate-limit error.
+
+Isolation: Immediately send a request from hashed_user_B and assert it succeeds (Ok), proving one user's burst doesn't lock out others.
+
+Window Reset: Advance a mock clock (or wait out a short 1-second test window) and verify hashed_user_A is allowed again.
+
+2. In-Memory Integration Tests (tower::ServiceExt::oneshot)
+Instead of spinning up a live TCP server, axum lets you pass fake HTTP requests straight into your Router in memory:
+
+Build the test Router with a test AppState (using a mock downstream responder instead of calling the real Claude API).
+
+Send a clean request via .oneshot(...) and assert status 200 OK plus a populated request_hash header/field.
+
+Send a malicious prompt and assert status 400 Bad Request—and verify your mock downstream counter is still 0 (proving it never reached Layer 1/Claude).
+
+Fire a burst of requests with the same x-user-id header and assert the N+1th request returns 429 Too Many Requests.
+
+Verification: Run cargo test in your terminal—all unit and in-memory router tests should pass in under a second with test result: ok.
+
+3. Concurrency & Load Verification (Testing Async Safety)
+Because your gateway shares AppState across thousands of Tokio tasks, test race conditions and latency under load:
+
+Concurrent Burst Test: Spawn 50 simultaneous Tokio tasks (tokio::join! or JoinSet) all using the same x-user-id when the rate limit is 10. Assert that exactly 10 succeed and 40 receive 429—if 11 or 12 slip through, your lock timing has a race condition.
+
+Live HTTP Smoke Test (oha or hey): Run cargo run --release and hit http://localhost:3000/v1/chat with a Rust HTTP load tool like oha (cargo install oha) to confirm your p99 latency overhead stays under 1 ms.
+
+
+
+gateway/
+├── Cargo.toml
+├── Dockerfile
+├── src/
+│   ├── main.rs          # Thin entry point: loads config, builds AppState, binds TCP port
+│   ├── lib.rs           # Wires modules together & builds the Axum Router (used by tests)
+│   ├── config.rs        # Env vars & startup settings (port, rate limits, banned words)
+│   ├── state.rs         # AppState struct (holds Arc-shared limiter, matcher, HTTP client)
+│   ├── error.rs         # Centralized GatewayError enum -> converts to HTTP 400/429/502
+│   ├── handlers.rs      # HTTP route handlers (/v1/chat, /health) orchestrating the checks
+│   └── checks/          # Your 3 core Layer 0 safety components
+│       ├── mod.rs       # Re-exports hasher, patterns, and rate_limit
+│       ├── hasher.rs    # RequestHasher (BLAKE3 fingerprinting for prompt + user ID)
+│       ├── patterns.rs  # PatternMatcher (Aho-Corasick automaton + normalization)
+│       └── rate_limit.rs# RateLimiter (token bucket / governor or Mutex<HashMap>)
+└── tests/
+    └── gateway_flow.rs  # End-to-end in-memory Router tests using tower::ServiceExt::oneshot
+
+
+    Responsibility of Each Module
+    - main.rs (Startup Only): Reads environment variables via config.rs, initializes tracing/logging, constructs AppState, calls lib::create_router(state), and starts axum::serve. No business logic lives here.
+    - lib.rs (The Assembly Line): Declares your pub mod modules and exposes create_router(state: Arc<AppState>) -> Router. Because lib.rs builds the router, your tests/gateway_flow.rs file can test the exact same routes as production without starting a network server.
+    - error.rs (Clean Rejections): Defines a single GatewayError enum (RateLimitExceeded, BlockedPattern, DownstreamUnavailable) that implements Axum's IntoResponse trait. Your handlers can then use Rust's ? operator to stop execution and automatically return 429 or 400 JSON responses.
+    - state.rs (Shared Memory): Defines AppState, holding your pre-compiled PatternMatcher, your RateLimiter, and a reusable reqwest::Client connection pool for forwarding safe traffic to Layer 1 / Claude.
+    checks/ (Pure Domain Logic):hasher.rs, patterns.rs, and rate_limit.rs have zero dependency on Axum or HTTP. They take plain Rust types (&str, Instant) and return Result<..., GatewayError>, making them fast and effortless to unit-test in isolation.
+    - handlers.rs (Traffic Orchestration): Extracts headers and JSON payloads, calls hasher $\rightarrow$ rate_limit $\rightarrow$ patterns in sequence, and forwards allowed requests downstream.
+
+
+2) Wave
+
+cargo add tracing
+cargo add tracing-subscriber --features env-filter,json
+cargo add tower-http --features trace

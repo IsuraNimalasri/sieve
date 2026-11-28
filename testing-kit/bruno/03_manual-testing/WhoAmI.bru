@@ -1,0 +1,21 @@
+meta {
+  name: WhoAmI
+  type: http
+  seq: 5
+}
+
+get {
+  url: http://localhost:8030/v1/whoami
+  body: none
+  auth: inherit
+}
+
+headers {
+  Authorization: Bearer   {{Bearer_Token}}
+}
+
+settings {
+  encodeUrl: true
+  timeout: 0
+  forwardAuthorizationHeader: false
+}

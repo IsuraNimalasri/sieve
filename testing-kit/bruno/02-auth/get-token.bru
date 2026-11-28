@@ -1,0 +1,29 @@
+meta {
+  name: Get Access Token (JWT)
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{base_url}}/v1/auth/token
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "api_key": "{{admin_api_key}}"
+  }
+}
+
+script:post-response {
+  if (res.status === 200 && res.body.access_token) {
+    bru.setEnvVar("jwt_token", res.body.access_token);
+  }
+}
+
+assert {
+  res.status: eq 200
+  res.body.token_type: eq bearer
+  res.body.access_token: isString
+}
