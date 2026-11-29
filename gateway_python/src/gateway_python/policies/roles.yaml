@@ -1,0 +1,34 @@
+version: "1.0"
+
+# Attach multiple policies (models, scopes, routes) to each named Role
+role_policies:
+  basic:
+    description: "Standard chat access"
+    allowed_models:
+      - "gpt-4o-mini"
+      - "claude-haiku-4-5"
+    allowed_scopes:
+      - "chat:write"
+    allowed_routes:
+      - "chat_completion"
+
+  pro:
+    description: "Extended frontier model access"
+    allowed_models:
+      - "gpt-4o-mini"
+      - "claude-haiku-4-5"
+      - "claude-sonnet-4-5"
+    allowed_scopes:
+      - "chat:write"
+      - "pat:create"
+    allowed_routes:
+      - "chat_completion"
+
+  admin:
+    description: "Full gateway administration and frontier models"
+    allowed_models:
+      - "*"
+    allowed_scopes:
+      - "*"
+    allowed_routes:
+      - "*"

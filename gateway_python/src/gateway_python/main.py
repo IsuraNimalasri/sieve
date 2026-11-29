@@ -14,6 +14,11 @@ from pydantic import BaseModel
 
 from gateway_python.auth import UserContext, _verify_api_key, get_current_user
 
+from gateway_python.routers.iam import router as iam_router
+
+from gateway_python.policy import enforce_model_policy, reload_policies, require_policy
+
+
 settings = get_settings()
 configure_logging(settings.log_level)
 logger = structlog.get_logger("gateway_python")
@@ -52,7 +57,7 @@ app = FastAPI(
     version="0.1.0",
     lifespan=lifespan,
 )
-
+app.include_router(iam_router)
 
 @app.get("/health", status_code=status.HTTP_200_OK)
 async def health():
@@ -88,6 +93,34 @@ async def issue_token(body: TokenRequest, current_settings: Settings = Depends(g
     )
     return {"access_token": token, "token_type": "bearer"}
 
+
+# -------- Policy Enforcement Methods --------
+
+class ChatPreviewRequest(BaseModel):
+    model: str = "gpt-4o-mini"
+    prompt: str
+
+
+@app.post("/v1/chat/authorize")
+async def authorize_chat(
+    body: ChatPreviewRequest,
+    user: UserContext = Depends(require_policy("chat_completion")),
+):
+    enforce_model_policy(user, body.model)
+    return {"status": "policy_passed", "user_id": user.user_id, "model": body.model}
+
+@app.get("/v1/admin/policy-check")
+async def admin_policy_check(user: UserContext = Depends(require_policy("admin_panel"))):
+    return {"status": "authorized", "user_id": user.user_id, "roles": user.roles}
+
+
+@app.post("/v1/admin/policies/reload")
+async def reload_policy_files(user: UserContext = Depends(require_policy("admin_panel"))):
+    bundle = reload_policies()
+    return {"status": "reloaded", "models": list(bundle.models.keys())}
+
+# ---------§
+
 def run() -> None:
     uvicorn.run(
         "gateway_python.main:app",
@@ -95,6 +128,7 @@ def run() -> None:
         port=settings.port,
         log_config=None,  # Let structlog handle all JSON log output
     )
+
 
 
 

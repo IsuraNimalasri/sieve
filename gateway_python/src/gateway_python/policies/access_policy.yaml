@@ -1,0 +1,20 @@
+# policies/access_policy.yaml
+version: "1.0"
+
+# Which tiers/roles are permitted to call each downstream LLM
+models:
+  gpt-4o-mini:
+    allowed_principals: ["free", "pro", "admin", "basic"]
+  claude-haiku-4-5:
+    allowed_principals: ["free", "pro", "admin", "basic"]
+  claude-sonnet-4-5:
+    allowed_principals: ["pro", "admin"]
+  claude-opus-4-5:
+    allowed_principals: ["admin"]
+
+# Optional route/action-level RBAC rules
+routes:
+  admin_panel:
+    required_roles: ["admin"]
+  chat_completion:
+    required_scopes: ["chat:write"]

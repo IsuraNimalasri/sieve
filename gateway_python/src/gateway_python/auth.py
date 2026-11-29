@@ -9,6 +9,7 @@ import structlog
 
 from gateway_python.config import Settings, get_settings
 
+
 logger = structlog.get_logger("gateway_python.auth")
 
 bearer_scheme = HTTPBearer(auto_error=False)
